@@ -22,11 +22,13 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.StringTokenizer;
 
+import javax.swing.ButtonGroup;
 import javax.swing.Icon;
 import javax.swing.JCheckBoxMenuItem;
 import javax.swing.JMenu;
 import javax.swing.JMenuItem;
 import javax.swing.JOptionPane;
+import javax.swing.JRadioButtonMenuItem;
 import javax.swing.KeyStroke;
 
 import magellan.client.Client;
@@ -69,7 +71,9 @@ public class MapiconsPlugin implements MagellanPlugIn, ActionListener,ShortcutLi
 	// FF: 1.41: Items with Colors in menu
 	// FF: 1.42: BugFix Error ConcurrentModificationError when getting enemy factions from orders
 	// FF: 1.43: added message for starving peasons
-	public static final String version="1.44";
+	// FF: 1.44: unknown
+	// FF: 1.45: increased talent levels to 100, made items count logarithmic
+	public static final String version="1.45";
 	
 	private Client client = null;
 	private Properties properties = null;
@@ -138,6 +142,7 @@ public class MapiconsPlugin implements MagellanPlugIn, ActionListener,ShortcutLi
 	private static final String propertyKey_showing_Errors = "MIplugin.showing_Errors";
 	private static final String propertyKey_showing_Silver = "MIplugin.showing_Silver";
 	private static final String propertyKey_showing_Items = "MIplugin.showing_Items";
+	private static final String propertyKey_itemsScaleType = "MIplugin.ItemsScaleType";
 	
 	private boolean enemy_faction_list_exists = false;
 	
@@ -163,6 +168,11 @@ public class MapiconsPlugin implements MagellanPlugIn, ActionListener,ShortcutLi
 	
 	private String actTalentName="Wahrnehmung";
 	private String actItemName = "nothing";
+	
+	private static final Double degression_factor = 0.4;
+	private static final String MAPICON_ITEM_SCALE_degressive = "degressive";
+	private static final String MAPICON_ITEM_SCALE_linear = "linear";
+	private String actItemScale = MAPICON_ITEM_SCALE_linear; 
 	
 	// Silver Level
 	private Long Level1=500000L;
@@ -622,6 +632,34 @@ public class MapiconsPlugin implements MagellanPlugIn, ActionListener,ShortcutLi
 				}
 			}).start();
 		}
+		
+		// item scale type
+		if (e.getActionCommand().equals(MAPICON_ITEM_SCALE_linear)){
+			new Thread(new Runnable() {
+				public void run() {
+					Properties P = client.getProperties();
+					P.setProperty(propertyKey_itemsScaleType, MAPICON_ITEM_SCALE_linear);
+					actItemScale = MAPICON_ITEM_SCALE_linear;
+					removeMyRegionIcons();
+					processGameData();
+					client.getDispatcher().fire(new GameDataEvent(client, client.getData()));
+				}
+			}).start();
+		}
+		
+		if (e.getActionCommand().equals(MAPICON_ITEM_SCALE_degressive)){
+			new Thread(new Runnable() {
+				public void run() {
+					Properties P = client.getProperties();
+					P.setProperty(propertyKey_itemsScaleType, MAPICON_ITEM_SCALE_degressive);
+					actItemScale = MAPICON_ITEM_SCALE_degressive;
+					removeMyRegionIcons();
+					processGameData();
+					client.getDispatcher().fire(new GameDataEvent(client, client.getData()));
+				}
+			}).start();
+		}
+		
 	}
 	
 	
@@ -807,7 +845,10 @@ public class MapiconsPlugin implements MagellanPlugIn, ActionListener,ShortcutLi
 		this.mapIcons_showing_Errors = Boolean.parseBoolean(_properties.getProperty(propertyKey_showing_Errors, this.mapIcons_showing_Errors.toString()));
 		this.mapIcons_showing_Silver = Boolean.parseBoolean(_properties.getProperty(propertyKey_showing_Silver, this.mapIcons_showing_Silver.toString()));
 		this.mapIcons_showing_Items = Boolean.parseBoolean(_properties.getProperty(propertyKey_showing_Items, this.mapIcons_showing_Items.toString()));
+		this.actItemScale = _properties.getProperty(propertyKey_itemsScaleType, this.actItemScale);
 		
+		// debug
+		// log.info("debug - items scale type = " + this.actItemScale);
 	}
 	
 	
@@ -2139,6 +2180,54 @@ public class MapiconsPlugin implements MagellanPlugIn, ActionListener,ShortcutLi
 		return regionsSilver.size();
 	}
 	
+	/*
+	private int logarithmicScale(double value, double nMax) {
+
+	    if (nMax <= 0) {
+	        throw new IllegalArgumentException("nMax must be > 0");
+	    }
+
+	    // Eingangswert auf gültigen Bereich begrenzen
+	    value = Math.max(0, Math.min(value, nMax));
+
+	    // Logarithmische Skalierung auf 1 bis 10
+	    double scaled = 1.0 + 9.0 *
+	            Math.log1p(value) / Math.log1p(nMax);
+
+	    // Rundung auf ganzzahligen Wert
+	    return (int) Math.round(scaled);
+	}
+	*/
+	
+	private int degressiveScale(double value, double nMax, double exponent) {
+
+		if (nMax <= 0 || exponent <= 0 || exponent > 1) {
+			throw new IllegalArgumentException();
+		}
+		
+		// Eingangswert begrenzen
+		value = Math.max(0, Math.min(value, nMax));
+		
+		// Degressive Skalierung
+		double scaled = 1.0 + 9.0 *
+		Math.pow(value / nMax, exponent);
+		
+		return (int) Math.round(scaled);
+	}
+	
+	private int linearScale(double value, double nMax) {
+
+	    if (nMax <= 0) {
+	        throw new IllegalArgumentException("nMax must be > 0");
+	    }
+
+	    value = Math.max(0, Math.min(value, nMax));
+
+	    return (int) Math.round(1.0 + 9.0 * value / nMax);
+	}
+	
+	
+	
 	/**
 	 * Bestimmt die Menge des Items maximal pro Region Reportweitund  in der Region und setzt ggf ein Icon
 	 * @return
@@ -2188,19 +2277,16 @@ public class MapiconsPlugin implements MagellanPlugIn, ActionListener,ShortcutLi
 			return 0;
 		}
 		
-		double d = maxAnzahl / 10;
-		
 		for (Region r:bestand.keySet()) {
-			Long stufe = (long) Math.ceil(bestand.get(r) / d);
-			if (stufe>10) {
-				stufe=(long)10;
+			// Integer stufe = logarithmicScale(bestand.get(r),maxAnzahl);
+			Integer  stufe = linearScale(bestand.get(r), maxAnzahl) ;
+			if (this.actItemScale.equals(MAPICON_ITEM_SCALE_degressive)) {
+				stufe = degressiveScale(bestand.get(r),maxAnzahl,degression_factor);
 			}
+			
 			// log.info("debug Mapicons: stufen, set " + r.toString() + " (" + bestand.get(r) + " => " + stufe);
 			setRegionIcon(MAPICON_ITEMS.replace("X", stufe.toString()),r);
 		}
-		
-		
-		
 		
 		// setRegionIcon(MAPICON_SILVER.replace("X", silverInteger.toString()),SR.region);
 		
@@ -2433,8 +2519,8 @@ public class MapiconsPlugin implements MagellanPlugIn, ActionListener,ShortcutLi
 			String name = MAPICON_TALENT;  
 			// X ersetzen durch Talentwert
 			// Limitiert auf Talent 40
-			if (maxTalentValue>40){
-				maxTalentValue=40;
+			if (maxTalentValue>=100){
+				maxTalentValue=100;
 			}
 			
 			name = name.replace("X", Integer.valueOf(maxTalentValue).toString());
@@ -2478,6 +2564,31 @@ public class MapiconsPlugin implements MagellanPlugIn, ActionListener,ShortcutLi
 		}
 	}
 	
+	
+	private long[] getScaleBounds(int scaleValue,
+            long nMax,
+            double exponent) {
+
+		if (nMax <= 0 || exponent <= 0 || scaleValue < 1 || scaleValue > 10) {
+			throw new IllegalArgumentException();
+		}
+		
+		double lower = Math.max(0.0, scaleValue - 1.5) / 9.0;
+		double upper = Math.min(9.0, scaleValue - 0.5) / 9.0;
+		
+		long minValue = (long) Math.ceil(
+		nMax * Math.pow(lower, 1.0 / exponent));
+		
+		long maxValue = scaleValue == 10
+		? nMax
+		: (int) Math.ceil(
+		nMax * Math.pow(upper, 1.0 / exponent)) - 1;
+		
+		return new long[] { minValue, maxValue };
+	}
+	
+	
+	
 	/*
 	 * puts the known items into the submenu
 	 */
@@ -2498,45 +2609,88 @@ public class MapiconsPlugin implements MagellanPlugIn, ActionListener,ShortcutLi
 				}
 				menu.add(actItem);
 				
-				long StufenWert = Math.round(this.ItemsMaxAnzahl / 10);
+				JMenu SkalierungMenu = new JMenu(getString("plugin.mapicons.menu.ItemScale"));
+				
+				// Auswahl der Skalierung
+				JRadioButtonMenuItem degressiv = new JRadioButtonMenuItem(getString("plugin.mapicons.menu.ItemScale.degressive"));
+				degressiv.setActionCommand(MAPICON_ITEM_SCALE_degressive);
+				degressiv.addActionListener(this);
+				JRadioButtonMenuItem linear = new JRadioButtonMenuItem(getString("plugin.mapicons.menu.ItemScale.linear")); 
+				linear.setActionCommand(MAPICON_ITEM_SCALE_linear);
+				linear.addActionListener(this);
+				ButtonGroup group = new ButtonGroup();
+				group.add(degressiv);
+				group.add(linear);
+				
+				linear.setSelected(true);
+				// log.info("MapIcons - ScaleType linear selected, actItemScale=" + this.actItemScale);
+				if (this.actItemScale.equals(MAPICON_ITEM_SCALE_degressive)) {
+					degressiv.setSelected(true);
+					// log.info("MapIcons - ScaleType degressive selected");
+				} else {
+					// log.info("MapIcons - ScaleTypes not match: " + this.actItemScale + "!=" + MAPICON_ITEM_SCALE_degressive);
+				}
+				
+				SkalierungMenu.add(linear);
+				SkalierungMenu.add(degressiv);
+				
+				
+				menu.add(SkalierungMenu);
+				
+				
+				
 				
 				// Farbeinträge
 				if (actItemName!="nothing" && this.ItemsMaxAnzahl>0){
 					JMenu colorInfo = new JMenu(getString("plugin.mapicons.menu.ItemColors"));
-					for (int x=1;x<=10;x++) {
-						long StartWert = ((x-1)*StufenWert) + 1;
-						if (StartWert<1) {
-							StartWert=1;
+					if (this.actItemScale.equals(MAPICON_ITEM_SCALE_linear)) {
+						for (int x=1;x<=10;x++) {
+							
+							long minValue = (long)Math.ceil(this.ItemsMaxAnzahl * Math.max(0.0, x - 1.5) / 9.0);
+							long maxValue = (long) Math.ceil(this.ItemsMaxAnzahl * Math.min(9.0, x - 0.5) / 9.0);
+
+							NumberFormat nF = NumberFormat.getInstance();
+							String StartWertS = nF.format(minValue);
+							String EndWertS = nF.format(maxValue);
+							JMenuItem actColor = new JMenuItem(StartWertS + "-" + EndWertS);
+							if (minValue==0 && maxValue==0) {
+								actColor = new JMenuItem("- - -");
+							} 
+							// MAPICON_ITEMS = "items_X.gif";
+							String fileName = MAPICON_ITEMS.replace('X' + "", x+"");
+							String iconName = "etc/images/map/MIplugin_" + fileName;
+						    Icon icon = client.getMagellanContext().getImageFactory().loadImage(iconName);
+						    if (icon!=null){
+						    	actColor.setIcon(icon);
+						    }
+							colorInfo.add(actColor);
 						}
-						long EndWert = x * StufenWert;
-						if (EndWert>this.ItemsMaxAnzahl) {
-							EndWert = this.ItemsMaxAnzahl;
-						}
-						if (this.ItemsMaxAnzahl<=10) {
-							StartWert = 0;
-							EndWert=0;
-							if (x==10) {
-								StartWert = 1;
-								EndWert=this.ItemsMaxAnzahl;
-							}
-						}
-						NumberFormat nF = NumberFormat.getInstance();
-						String StartWertS = nF.format(StartWert);
-						String EndWertS = nF.format(EndWert);
-						JMenuItem actColor = new JMenuItem(StartWertS + "-" + EndWertS);
-						if (StartWert==0 && EndWert==0) {
-							actColor = new JMenuItem("- - -");
-						} 
-						// MAPICON_ITEMS = "items_X.gif";
-						String fileName = MAPICON_ITEMS.replace('X' + "", x+"");
-						String iconName = "etc/images/map/MIplugin_" + fileName;
-					    Icon icon = client.getMagellanContext().getImageFactory().loadImage(iconName);
-					    if (icon!=null){
-					    	actColor.setIcon(icon);
-					    }
-						colorInfo.add(actColor);
+						
 					}
+					
+					
+					if (this.actItemScale.equals(MAPICON_ITEM_SCALE_degressive)) {
+						for (int x=1;x<=10;x++) {
+							long[] bs = getScaleBounds(x, this.ItemsMaxAnzahl, degression_factor);
+							
+							JMenuItem actColor = new JMenuItem(bs[0] + "-" + bs[1]);
+							if (bs[0]==0 && bs[1]==0) {
+								actColor = new JMenuItem("- - -");
+							} 
+							// MAPICON_ITEMS = "items_X.gif";
+							String fileName = MAPICON_ITEMS.replace('X' + "", x+"");
+							String iconName = "etc/images/map/MIplugin_" + fileName;
+						    Icon icon = client.getMagellanContext().getImageFactory().loadImage(iconName);
+						    if (icon!=null){
+						    	actColor.setIcon(icon);
+						    }
+							colorInfo.add(actColor);
+						}
+					}
+					
 					menu.add(colorInfo);
+					
+					
 				}
 
 				
